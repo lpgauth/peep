@@ -127,6 +127,54 @@ defmodule Peep do
   end
 
   @doc """
+  Sends an event to the Peep named `name`, and to nothing else.
+
+  `:telemetry.execute/3` finds an event's handlers by the event's name, a list
+  that it hashes and compares on every call. This macro works the event's key
+  out when the caller is compiled, so that at run time Peep's handler for the
+  event is one `:persistent_term` lookup away. For an event that only Peep
+  listens to, it does what `:telemetry.execute/3` does, for less:
+
+      require Peep
+
+      Peep.execute(:my_peep, [:http, :request, :stop], %{duration: duration}, %{route: route})
+
+  The event does not go through `:telemetry`, so handlers that anything else
+  attached to it are not called. Peep also stays attached to `:telemetry` for
+  every event of its metrics, so events that libraries emit with
+  `:telemetry.execute/3` are handled as before. Emit an event one way or the
+  other, not both, or its metrics count it twice.
+
+  `name` and `event_name` must be literals: an atom, or an alias, and a list of
+  them. Returns `:ok`. Does nothing when no Peep of that name is running, or
+  when none of its metrics uses the event.
+
+  If Peep's handler raises, for instance in a metric's `:tag_values`, the
+  error is logged and the handler is removed until Peep restarts, as
+  `:telemetry` does with a handler attached to it.
+  """
+  defmacro execute(name, event_name, measurements, metadata \\ Macro.escape(%{})) do
+    name = Macro.expand(name, __CALLER__)
+
+    event_name =
+      if is_list(event_name),
+        do: Enum.map(event_name, &Macro.expand(&1, __CALLER__)),
+        else: event_name
+
+    if not (is_atom(name) and is_list(event_name) and Enum.all?(event_name, &is_atom/1)) do
+      raise ArgumentError,
+            "Peep.execute/4 needs the Peep's name and the event's name as literals, " <>
+              "got: #{Macro.to_string(name)} and #{Macro.to_string(event_name)}"
+    end
+
+    key = EventHandler.direct_key(name, event_name)
+
+    quote do
+      Peep.EventHandler.execute(unquote(key), unquote(measurements), unquote(metadata))
+    end
+  end
+
+  @doc """
   Returns measurements about the size of a running Peep's storage, in number of
   ETS elements and in bytes of memory.
   """

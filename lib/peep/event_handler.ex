@@ -5,6 +5,7 @@ defmodule Peep.EventHandler do
 
   import Peep.Persistent, only: [persistent: 1]
 
+  require Logger
   require Peep.Handler.Config
   require Peep.Handler.Metric
 
@@ -23,14 +24,10 @@ defmodule Peep.EventHandler do
 
     for {event_name, metrics} <- metrics_by_event do
       handler_id = handler_id(event_name, name)
+      config = Config.new(metrics, insert_shape, storage_mod, storage)
 
-      :ok =
-        :telemetry.attach(
-          handler_id,
-          event_name,
-          handler_fn,
-          Config.new(metrics, insert_shape, storage_mod, storage)
-        )
+      :ok = :telemetry.attach(handler_id, event_name, handler_fn, config)
+      :persistent_term.put(direct_key(name, event_name), {handler_fn, config})
 
       handler_id
     end
@@ -40,12 +37,50 @@ defmodule Peep.EventHandler do
   defp handler_fn(:per_metric), do: &__MODULE__.handle_event/4
 
   def detach(handler_ids) do
-    for id <- handler_ids, do: :telemetry.detach(id)
+    for {_module, peep_name, event_name} = id <- handler_ids do
+      :telemetry.detach(id)
+      :persistent_term.erase(direct_key(peep_name, event_name))
+    end
+
     :ok
   end
 
   defp handler_id(event_name, peep_name) do
     {__MODULE__, peep_name, event_name}
+  end
+
+  # The persistent term that holds an event's handler and its config for
+  # `Peep.execute/4`. It is an atom so that looking it up hashes one word:
+  # `:telemetry` looks an event up by its name, a list, which it hashes and
+  # compares on every call.
+  def direct_key(peep_name, event_name) when is_atom(peep_name) and is_list(event_name) do
+    :"#{inspect(__MODULE__)} #{inspect(peep_name)} #{inspect(event_name)}"
+  end
+
+  # What `Peep.execute/4` expands to. A handler that fails is logged and
+  # removed, as `:telemetry` does with the handlers attached to it.
+  def execute(key, measurements, metadata) do
+    case :persistent_term.get(key, nil) do
+      {handler_fn, config} ->
+        try do
+          handler_fn.(nil, measurements, metadata, config)
+        catch
+          kind, reason -> failed(key, kind, reason, __STACKTRACE__)
+        end
+
+        :ok
+
+      nil ->
+        :ok
+    end
+  end
+
+  defp failed(key, kind, reason, stacktrace) do
+    :persistent_term.erase(key)
+
+    Logger.error(
+      "#{key} has failed and has been removed: " <> Exception.format(kind, reason, stacktrace)
+    )
   end
 
   def handle_event(

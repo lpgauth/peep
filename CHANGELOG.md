@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Peep.execute/4`, a macro that sends an event to one Peep without going
+  through `:telemetry`. It skips `:telemetry`'s lookup of the event's handlers,
+  for the events that only Peep listens to.
+
 ### Changed
 
 - Faster handling of telemetry events, with fewer allocations.
